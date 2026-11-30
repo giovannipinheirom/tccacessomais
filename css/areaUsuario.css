@@ -833,3 +833,46 @@ footer.rodape-painel {
     .detalhe-linha { flex-wrap: wrap; }
 }
 .dica-agendamento { margin-top: 12px; color: #64748b; font-size: 0.85rem; text-align: center; }
+
+/* ---------- Rede credenciada por proximidade ---------- */
+.titulo-lista-rede { margin-top: 32px; }
+
+.lista-rede {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 14px;
+    margin-top: 12px;
+}
+
+.rede-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    width: 100%;
+    text-align: left;
+    padding: 16px 18px;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    background: #ffffff;
+    cursor: pointer;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.rede-item:hover { border-color: #b9cdf3; box-shadow: 0 8px 18px rgba(15, 37, 158, 0.08); transform: translateY(-2px); }
+.rede-item:focus-visible { outline: 3px solid #2668D7; outline-offset: 2px; }
+
+.rede-item h3 { color: #0f172a; font-size: 1rem; margin-bottom: 2px; }
+.rede-esp { color: #2668D7; font-size: 0.88rem; font-weight: 600; }
+.rede-end { color: #64748b; font-size: 0.85rem; }
+
+.rede-dist {
+    flex-shrink: 0;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: #eef2ff;
+    color: #0f259e;
+    font-size: 0.85rem;
+    font-weight: 700;
+    white-space: nowrap;
+}

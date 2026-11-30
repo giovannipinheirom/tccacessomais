@@ -64,6 +64,21 @@ function senha_hash(string $senha): string
     return password_hash($senha, PASSWORD_DEFAULT);
 }
 
+/*
+ * ⚠️ MODO APRESENTAÇÃO (TEMPORÁRIO) — ligado só para a apresentação do TCC.
+ * Com isto ligado, qualquer senha digitada entra em uma conta que JÁ EXISTE
+ * (o CPF/e-mail precisa existir; a senha é ignorada). Serve para não travar no login na hora da banca.
+ * PARA VOLTAR AO NORMAL depois da apresentação: troque a linha abaixo para "false".
+ */
+const MODO_APRESENTACAO = true;
+
+/** Login: no modo apresentação aceita qualquer senha; fora dele, confere a senha de verdade. */
+function login_senha_ok(string $digitada, ?string $salva): bool
+{
+    if (MODO_APRESENTACAO) return true;
+    return senha_confere($digitada, $salva);
+}
+
 /**
  * Confere a senha digitada com a salva no banco.
  * Aceita também senhas antigas gravadas sem criptografia (cadastros feitos antes desta versão).

@@ -1,4 +1,5 @@
 <?php
+session_start();
 include "conexao.php";
 
 $nome = trim((string)($_POST['nome'] ?? ''));
@@ -80,14 +81,23 @@ if (!isset($dadosEndereco['erro']) && !empty($dadosEndereco)) {
 
 // 3. Salvando tudo no Banco de Dados
 $comando = "INSERT INTO Cadastro_Profissionais 
-            (Nome_Profissional, Email_Profissional, CPF_Profissional, Registro_Profissional, UF_Registro_Profissional, CEP_Profissional, Numero_Profissional, Rua_Profissional, Bairro_Profissional, Cidade_Profissional, Latitude_Profissional, Longitude_Profissional, Especialidade_Profissional, Dta_Nasc_Profissional, Genero_Profissional, Num_Tel_Profissional, Senha_Profissional) 
-            VALUES 
-            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            (Nome_Profissional, Email_Profissional, CPF_Profissional, Registro_Profissional, UF_Registro_Profissional, CEP_Profissional, Numero_Profissional, Rua_Profissional, Bairro_Profissional, Cidade_Profissional, Latitude_Profissional, Longitude_Profissional, Especialidade_Profissional, Dta_Nasc_Profissional, Genero_Profissional, Num_Tel_Profissional, Senha_Profissional)
+            VALUES
+            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING Id_Profissional";
 
-if ($con->query($comando, [$nome, $email, $cpf, $registro, $uf_registro, $cep, $numero, $rua, $bairro, $cidade, $latitude, $longitude, $especialidade, $data_nasc, $genero, $telefone, senha_hash($senha)])) {
+$resulta = $con->query($comando, [$nome, $email, $cpf, $registro, $uf_registro, $cep, $numero, $rua, $bairro, $cidade, $latitude, $longitude, $especialidade, $data_nasc, $genero, $telefone, senha_hash($senha)]);
+
+if ($resulta && $resulta->num_rows > 0) {
+    // Já entra logado e vai direto para o portal, sem precisar fazer login de novo
+    session_regenerate_id(true);
+    $_SESSION['CPF'] = $cpf;
+    $_SESSION['nome'] = $nome;
+    $_SESSION['id'] = (int)$resulta->fetch_assoc()['Id_Profissional'];
+    $_SESSION['tipo_conta'] = 'profissional';
     echo "<script>
-            alert('Profissional cadastrado com sucesso! Agora você já pode fazer login');
-            window.location.href = 'loginProfissional.html';
+            alert('Profissional cadastrado com sucesso! Bem-vindo(a) ao Acesso+.');
+            window.location.href = 'areaProfissional.php';
           </script>";
 } else {
     echo "<script>

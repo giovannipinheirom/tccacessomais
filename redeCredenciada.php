@@ -6,6 +6,31 @@
     }
     $nomeCompleto = $_SESSION['nome'];
     $primeiroNome = explode(' ', trim($nomeCompleto))[0];
+    include "conexao.php";
+
+    $IdUsuario = (int)($_SESSION['id'] ?? 0);
+
+    // Localização do paciente (vinda do CEP informado no cadastro)
+    $resUser = $con->query(
+        "SELECT Latitude_User, Longitude_User, CEP_User, Cidade_User, Bairro_User FROM Cadastro_Users WHERE Id_User = ?",
+        [$IdUsuario]
+    );
+    $dadosUser = ($resUser && $resUser->num_rows > 0) ? $resUser->fetch_assoc() : [];
+    $latPaciente = is_numeric($dadosUser['Latitude_User'] ?? null) ? (float)$dadosUser['Latitude_User'] : null;
+    $lngPaciente = is_numeric($dadosUser['Longitude_User'] ?? null) ? (float)$dadosUser['Longitude_User'] : null;
+    $temLocalizacao = $latPaciente !== null && $lngPaciente !== null;
+    $cidadePaciente = $dadosUser['Cidade_User'] ?? '';
+
+    // Profissionais credenciados com localização
+    $queryMedicos = "SELECT Nome_Profissional, Especialidade_Profissional, Rua_Profissional, Numero_Profissional,
+                            Bairro_Profissional, Cidade_Profissional, Num_Tel_Profissional,
+                            Latitude_Profissional, Longitude_Profissional
+                     FROM Cadastro_Profissionais
+                     WHERE Latitude_Profissional IS NOT NULL AND Longitude_Profissional IS NOT NULL";
+    $resultadoMedicos = $con->query($queryMedicos);
+
+    $medicosArray = [];
+    while ($resultadoMedicos && ($row = $resultadoMedicos->fetch_assoc())) $medicosArray[] = $row;
 ?>
 <!DOCTYPE html>
 <html lang="pt-br">
@@ -13,7 +38,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Acesso+ | Rede Credenciada</title>
-    <link rel="stylesheet" href="css/areaUsuario.css">
+    <link rel="stylesheet" href="css/areaUsuario.css?v=3">
     <!-- Mapa com OpenStreetMap + Leaflet (gratuito, não precisa de chave de API) -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -24,56 +49,128 @@
     <header class="area-header">
         <div class="header-content">
             <span class="eyebrow">Rede credenciada</span>
-            <h1>Locais e profissionais</h1>
-            <p>Todos os locais credenciados possuem estrutura adaptada e atendimento acessível.</p>
+            <h1>Locais e profissionais perto de você</h1>
+            <p>Mostramos a rede credenciada a partir do endereço do seu cadastro. Todos os locais têm estrutura adaptada e atendimento acessível.</p>
         </div>
     </header>
 
     <main>
         <section class="acesso-rapido mt-0">
-            <h2>Mapa da Rede Credenciada</h2>
+            <?php if (!$temLocalizacao): ?>
+                <div class="alerta-plano aviso" role="status">
+                    Não conseguimos localizar o seu endereço pelo CEP do cadastro, então o mapa mostra toda a rede.
+                    Atualize o seu CEP para ver os profissionais mais próximos de você.
+                </div>
+            <?php endif; ?>
 
-            <!-- Div onde o mapa (OpenStreetMap) será renderizado -->
+            <h2>Mapa da rede credenciada<?php echo $cidadePaciente ? ' — ' . htmlspecialchars($cidadePaciente) : ''; ?></h2>
+
             <div id="map" class="map-container"></div>
 
-            <?php
-            // Busca todos os profissionais cadastrados que possuem Latitude e Longitude
-            include "conexao.php";
-            $queryMedicos = "SELECT Nome_Profissional, Especialidade_Profissional, Rua_Profissional, Numero_Profissional, Latitude_Profissional, Longitude_Profissional FROM Cadastro_Profissionais WHERE Latitude_Profissional IS NOT NULL AND Longitude_Profissional IS NOT NULL";
-            $resultadoMedicos = $con->query($queryMedicos);
-            
-            $medicosArray = [];
-            if($resultadoMedicos && $resultadoMedicos->num_rows > 0) {
-                while($row = $resultadoMedicos->fetch_assoc()) {
-                    $medicosArray[] = $row;
-                }
-            }
-            ?>
+            <h2 class="titulo-lista-rede">Profissionais mais próximos</h2>
+            <div id="lista-rede" class="lista-rede">
+                <p class="lista-vazia" id="rede-vazia" hidden>Nenhum profissional credenciado com localização cadastrada ainda.</p>
+            </div>
 
             <script>
-                // Passa os dados do PHP (Banco de Dados) para o JavaScript
-                const locaisMedicos = <?php echo json_encode($medicosArray); ?>
+                const PACIENTE = <?php echo $temLocalizacao ? json_encode(['lat' => $latPaciente, 'lng' => $lngPaciente]) : 'null'; ?>;
+
+                const locaisMedicos = <?php echo json_encode($medicosArray, JSON_UNESCAPED_UNICODE); ?>
                     .map(m => ({ ...m, lat: parseFloat(m.Latitude_Profissional), lng: parseFloat(m.Longitude_Profissional) }))
                     .filter(m => !isNaN(m.lat) && !isNaN(m.lng));
 
-                // Centraliza no primeiro profissional ou, se não houver nenhum, em São Paulo
-                const centro = locaisMedicos.length ? [locaisMedicos[0].lat, locaisMedicos[0].lng] : [-23.5505, -46.6333];
+                // Distância em km entre dois pontos (fórmula de Haversine)
+                function distanciaKm(a, b) {
+                    const R = 6371, rad = x => x * Math.PI / 180;
+                    const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+                    const s = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+                    return R * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
+                }
+                function formatarDistancia(km) {
+                    return km < 1 ? Math.round(km * 1000) + ' m' : km.toFixed(1).replace('.', ',') + ' km';
+                }
+
+                // Se sabemos onde o paciente está, calcula a distância e ordena do mais perto para o mais longe
+                if (PACIENTE) {
+                    locaisMedicos.forEach(m => { m.distancia = distanciaKm(PACIENTE, m); });
+                    locaisMedicos.sort((a, b) => a.distancia - b.distancia);
+                }
+
+                const centro = PACIENTE ? [PACIENTE.lat, PACIENTE.lng]
+                    : (locaisMedicos.length ? [locaisMedicos[0].lat, locaisMedicos[0].lng] : [-23.5505, -46.6333]);
                 const mapa = L.map('map').setView(centro, 12);
                 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
                     maxZoom: 19,
                     attribution: '&copy; colaboradores do OpenStreetMap'
                 }).addTo(mapa);
 
-                // Um pino para cada profissional; o balão mostra nome, especialidade e endereço
+                const pontos = [];
+
+                // Marcador do paciente ("Você está aqui")
+                if (PACIENTE) {
+                    L.circleMarker([PACIENTE.lat, PACIENTE.lng], {
+                        radius: 10, color: '#0f259e', weight: 3, fillColor: '#2668D7', fillOpacity: 0.9
+                    }).addTo(mapa).bindPopup('<strong>Você está aqui</strong><br>Endereço do seu cadastro');
+                    pontos.push([PACIENTE.lat, PACIENTE.lng]);
+                }
+
+                // Um pino por profissional, com nome, especialidade, endereço e distância
                 locaisMedicos.forEach(medico => {
+                    const endereco = (medico.Rua_Profissional || '') + (medico.Numero_Profissional ? ', ' + medico.Numero_Profissional : '')
+                        + (medico.Bairro_Profissional ? ' — ' + medico.Bairro_Profissional : '')
+                        + (medico.Cidade_Profissional ? ', ' + medico.Cidade_Profissional : '');
+
                     const balao = document.createElement('div');
                     const titulo = document.createElement('h3'); titulo.className = 'info-window-title'; titulo.textContent = medico.Nome_Profissional;
-                    const esp = document.createElement('p'); esp.className = 'info-window-text'; esp.textContent = 'Especialidade: ' + medico.Especialidade_Profissional;
-                    const end = document.createElement('p'); end.className = 'info-window-text'; end.textContent = 'Endereço: ' + (medico.Rua_Profissional || '') + ', ' + (medico.Numero_Profissional || '');
+                    const esp = document.createElement('p'); esp.className = 'info-window-text'; esp.textContent = medico.Especialidade_Profissional;
+                    const end = document.createElement('p'); end.className = 'info-window-text'; end.textContent = endereco;
                     balao.append(titulo, esp, end);
-                    L.marker([medico.lat, medico.lng], { title: medico.Nome_Profissional }).addTo(mapa).bindPopup(balao);
+                    if (medico.distancia !== undefined) {
+                        const dist = document.createElement('p'); dist.className = 'info-window-text';
+                        dist.innerHTML = '<strong>A ' + formatarDistancia(medico.distancia) + ' de você</strong>';
+                        balao.append(dist);
+                    }
+                    medico.marcador = L.marker([medico.lat, medico.lng], { title: medico.Nome_Profissional }).addTo(mapa).bindPopup(balao);
+                    pontos.push([medico.lat, medico.lng]);
                 });
-                if (locaisMedicos.length > 1) mapa.fitBounds(locaisMedicos.map(m => [m.lat, m.lng]), { padding: [40, 40] });
+
+                // Enquadra o mapa: paciente + os profissionais mais próximos
+                if (pontos.length > 1) {
+                    const paraEnquadrar = PACIENTE ? [[PACIENTE.lat, PACIENTE.lng], ...locaisMedicos.slice(0, 5).map(m => [m.lat, m.lng])] : pontos;
+                    mapa.fitBounds(paraEnquadrar, { padding: [50, 50], maxZoom: 14 });
+                }
+
+                // Lista abaixo do mapa, do mais perto para o mais longe
+                const lista = document.getElementById('lista-rede');
+                if (locaisMedicos.length === 0) {
+                    document.getElementById('rede-vazia').hidden = false;
+                } else {
+                    locaisMedicos.forEach(medico => {
+                        const card = document.createElement('button');
+                        card.type = 'button';
+                        card.className = 'rede-item';
+
+                        const info = document.createElement('div');
+                        const nome = document.createElement('h3'); nome.textContent = medico.Nome_Profissional;
+                        const esp = document.createElement('p'); esp.className = 'rede-esp'; esp.textContent = medico.Especialidade_Profissional;
+                        const end = document.createElement('p'); end.className = 'rede-end';
+                        end.textContent = (medico.Bairro_Profissional || '') + (medico.Cidade_Profissional ? ', ' + medico.Cidade_Profissional : '');
+                        info.append(nome, esp, end);
+
+                        const dist = document.createElement('span');
+                        dist.className = 'rede-dist';
+                        dist.textContent = medico.distancia !== undefined ? formatarDistancia(medico.distancia) : 'Ver no mapa';
+                        card.append(info, dist);
+
+                        // Clicar no card centraliza o mapa e abre o balão do profissional
+                        card.addEventListener('click', () => {
+                            mapa.setView([medico.lat, medico.lng], 15);
+                            medico.marcador.openPopup();
+                            document.getElementById('map').scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        });
+                        lista.append(card);
+                    });
+                }
             </script>
         </section>
     </main>

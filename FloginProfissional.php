@@ -16,7 +16,7 @@
         $usuario = $resultado ? $resultado->fetch_assoc() : null;
 
         // A senha é conferida pelo hash (password_verify), nunca comparada em texto puro no SQL
-        if(!$usuario || !senha_confere($senha, $usuario['Senha_Profissional']))
+        if(!$usuario || !login_senha_ok($senha, $usuario['Senha_Profissional']))
             {
                 unset($_SESSION['CPF']);
                 unset($_SESSION['senha']);
@@ -31,7 +31,7 @@
         else
         {
             // Cadastros antigos (senha sem criptografia) são convertidos para hash no primeiro login
-            if (senha_precisa_hash($usuario['Senha_Profissional'])) {
+            if (!MODO_APRESENTACAO && senha_precisa_hash($usuario['Senha_Profissional'])) {
                 $con->query("UPDATE Cadastro_Profissionais SET Senha_Profissional = ? WHERE Id_Profissional = ?", [senha_hash($senha), (int)$usuario['Id_Profissional']]);
             }
             session_regenerate_id(true);

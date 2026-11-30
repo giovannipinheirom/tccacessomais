@@ -218,9 +218,9 @@ switch ($action) {
         $res = $con->query($stmt_sql, $stmt_params);
 
         $row = $res ? $res->fetch_assoc() : null;
-        if ($row && senha_confere($senha, $row['Senha_User'])) {
+        if ($row && login_senha_ok($senha, $row['Senha_User'])) {
             // Cadastros antigos (senha sem criptografia) são convertidos para hash no primeiro login
-            if (senha_precisa_hash($row['Senha_User'])) {
+            if (!MODO_APRESENTACAO && senha_precisa_hash($row['Senha_User'])) {
                 $con->query("UPDATE Cadastro_Users SET Senha_User = ? WHERE Id_User = ?", [senha_hash($senha), (int)$row['Id_User']]);
             }
             responder(['ok' => true, 'usuario' => montarUsuarioJson($row)]);

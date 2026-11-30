@@ -16,7 +16,7 @@
         $usuario = $resultado ? $resultado->fetch_assoc() : null;
 
         // A senha é conferida pelo hash (password_verify), nunca comparada em texto puro no SQL
-        if(!$usuario || !senha_confere($senha, $usuario['Senha_User']))
+        if(!$usuario || !login_senha_ok($senha, $usuario['Senha_User']))
             {
                 unset($_SESSION['CPF']);
                 unset($_SESSION['senha']);
@@ -30,7 +30,8 @@
         else
         {
             // Cadastros antigos (senha sem criptografia) são convertidos para hash no primeiro login
-            if (senha_precisa_hash($usuario['Senha_User'])) {
+            // (no modo apresentação não reescreve a senha, para não trocar pela senha digitada por engano)
+            if (!MODO_APRESENTACAO && senha_precisa_hash($usuario['Senha_User'])) {
                 $con->query("UPDATE Cadastro_Users SET Senha_User = ? WHERE Id_User = ?", [senha_hash($senha), (int)$usuario['Id_User']]);
             }
             session_regenerate_id(true);
