@@ -19,6 +19,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once __DIR__ . '/conexao.php';
+require_once __DIR__ . '/inc/email.php';
 
 if (!isset($con) || !$con) {
     http_response_code(500);
@@ -72,8 +73,95 @@ function montarUsuarioJson($row) {
         'preco_plano' => $precoPlano,
         'status_pagamento' => $statusPagamento,
         'validade' => date('m/Y', strtotime('+1 year')),
-        'categoria' => 'PCD'
+        'categoria' => 'PCD',
+        'dois_fatores' => valorBooleano($row['Dois_Fatores'] ?? false)
     ];
+}
+
+/** O PostgreSQL pode devolver booleanos como true/false ou como 't'/'f'. */
+function valorBooleano($valor) {
+    return $valor === true || $valor === 1 || $valor === '1' || $valor === 't' || $valor === 'true';
+}
+
+// =========================================================================
+// CÓDIGOS POR E-MAIL (verificação em duas etapas e recuperação de senha)
+// O código tem 6 dígitos, é gravado criptografado (password_hash), vale poucos minutos
+// e aceita no máximo 5 tentativas. Cada código serve para uma única finalidade.
+// =========================================================================
+const CODIGO_MAX_TENTATIVAS = 5;
+const CODIGO_INTERVALO_REENVIO = 60; // segundos entre um envio e outro
+
+/** Esconde parte do e-mail para mostrar na tela: jo****@gmail.com */
+function mascararEmail($email) {
+    $partes = explode('@', (string)$email, 2);
+    if (count($partes) !== 2) return $email;
+    $inicio = mb_substr($partes[0], 0, 2);
+    return $inicio . str_repeat('*', max(2, mb_strlen($partes[0]) - 2)) . '@' . $partes[1];
+}
+
+/**
+ * Gera um código, grava no cadastro do paciente e envia por e-mail.
+ * Retorna ['ok' => true] ou ['ok' => false, 'erro' => ..., 'status' => ...].
+ * Se um código da mesma finalidade foi enviado há menos de 60 s, não envia outro (evita spam).
+ */
+function gerarEEnviarCodigo($con, $row, $finalidade, $motivo, $minutos) {
+    if (!email_configurado()) {
+        return ['ok' => false, 'erro' => 'O envio de e-mails não está configurado no servidor.', 'status' => 503];
+    }
+    $idUser = (int)$row['Id_User'];
+    $ultimoEnvio = !empty($row['Envio_Codigo']) ? strtotime($row['Envio_Codigo']) : 0;
+    $aindaValido = !empty($row['Expiracao_Codigo']) && strtotime($row['Expiracao_Codigo']) >= time();
+    $espera = CODIGO_INTERVALO_REENVIO - (time() - $ultimoEnvio);
+    if (($row['Finalidade_Codigo'] ?? '') === $finalidade && $aindaValido && $espera > 0) {
+        return ['ok' => false, 'erro' => "Aguarde $espera segundos para pedir um novo código.", 'status' => 429, 'ja_enviado' => true];
+    }
+
+    $codigo = (string)random_int(100000, 999999);
+    $con->query(
+        "UPDATE Cadastro_Users SET Codigo_Verificacao = ?, Finalidade_Codigo = ?, Expiracao_Codigo = ?,
+                Tentativas_Codigo = 0, Envio_Codigo = ? WHERE Id_User = ?",
+        [password_hash($codigo, PASSWORD_DEFAULT), $finalidade, date('Y-m-d H:i:s', time() + $minutos * 60), date('Y-m-d H:i:s'), $idUser]
+    );
+    if (!enviar_codigo_por_email($row['Email_User'], $row['Nome_User'] ?? '', $codigo, $motivo, $minutos)) {
+        return ['ok' => false, 'erro' => 'Não foi possível enviar o e-mail agora. Tente novamente em instantes.', 'status' => 502];
+    }
+    return ['ok' => true];
+}
+
+/**
+ * Confere o código digitado. Em caso de acerto, apaga o código (não pode ser usado de novo).
+ * Retorna null se estiver certo ou a mensagem de erro.
+ */
+function conferirCodigo($con, $row, $finalidade, $codigoDigitado) {
+    $codigoDigitado = apenasDigitos($codigoDigitado);
+    if (($row['Finalidade_Codigo'] ?? '') !== $finalidade || empty($row['Codigo_Verificacao'])
+        || empty($row['Expiracao_Codigo']) || strtotime($row['Expiracao_Codigo']) < time()) {
+        return 'Código expirado. Peça um novo código.';
+    }
+    if ((int)($row['Tentativas_Codigo'] ?? 0) >= CODIGO_MAX_TENTATIVAS) {
+        return 'Muitas tentativas erradas. Peça um novo código.';
+    }
+    if (strlen($codigoDigitado) !== 6 || !password_verify($codigoDigitado, $row['Codigo_Verificacao'])) {
+        $con->query("UPDATE Cadastro_Users SET Tentativas_Codigo = COALESCE(Tentativas_Codigo, 0) + 1 WHERE Id_User = ?", [(int)$row['Id_User']]);
+        $restantes = CODIGO_MAX_TENTATIVAS - (int)($row['Tentativas_Codigo'] ?? 0) - 1;
+        return $restantes > 0 ? "Código incorreto. Você ainda tem $restantes tentativa(s)." : 'Muitas tentativas erradas. Peça um novo código.';
+    }
+    $con->query(
+        "UPDATE Cadastro_Users SET Codigo_Verificacao = NULL, Finalidade_Codigo = NULL, Expiracao_Codigo = NULL,
+                Tentativas_Codigo = 0 WHERE Id_User = ?",
+        [(int)$row['Id_User']]
+    );
+    return null;
+}
+
+/** Busca o paciente (com o plano) pelo ID. */
+function buscarPacientePorId($con, $idUser) {
+    $res = $con->query(
+        "SELECT u.*, p.Nome_Plano, p.Preco FROM Cadastro_Users u
+         LEFT JOIN Planos p ON u.Id_Plano = p.Id_Plano WHERE u.Id_User = ? LIMIT 1",
+        [(int)$idUser]
+    );
+    return $res ? $res->fetch_assoc() : null;
 }
 
 $action = $_GET['action'] ?? $_POST['action'] ?? '';
@@ -207,6 +295,7 @@ switch ($action) {
             responder(['ok' => false, 'erro' => 'Informe e-mail ou CPF e a senha.'], 400);
         }
 
+        garantir_estrutura($con);
         $cpfLimpo = apenasDigitos($login);
 
         $stmt_sql = "SELECT u.*, p.Nome_Plano, p.Preco
@@ -222,6 +311,20 @@ switch ($action) {
             // Cadastros antigos (senha sem criptografia) são convertidos para hash no primeiro login
             if (!MODO_APRESENTACAO && senha_precisa_hash($row['Senha_User'])) {
                 $con->query("UPDATE Cadastro_Users SET Senha_User = ? WHERE Id_User = ?", [senha_hash($senha), (int)$row['Id_User']]);
+            }
+            // Verificação em duas etapas: a senha está certa, mas o app ainda precisa do código enviado por e-mail
+            if (valorBooleano($row['Dois_Fatores'] ?? false)) {
+                $envio = gerarEEnviarCodigo($con, $row, 'login', 'entrar no aplicativo', 10);
+                if (!$envio['ok'] && empty($envio['ja_enviado'])) {
+                    responder(['ok' => false, 'erro' => $envio['erro']], $envio['status']);
+                }
+                responder([
+                    'ok' => true,
+                    'requer_2fa' => true,
+                    'id_user' => (int)$row['Id_User'],
+                    'email_mascarado' => mascararEmail($row['Email_User']),
+                    'aviso' => $envio['ok'] ? '' : $envio['erro'],
+                ]);
             }
             responder(['ok' => true, 'usuario' => montarUsuarioJson($row)]);
         }
@@ -517,6 +620,112 @@ switch ($action) {
         $stmt_params = [$idUser];
         $ok = $con->query($stmt_sql, $stmt_params) !== false;
         responder(['ok' => (bool)$ok, 'status_pagamento' => 'Ativo']);
+        break;
+
+    // =========================================================================
+    // 15. LOGIN - 2ª ETAPA: confere o código enviado por e-mail e libera o acesso
+    // =========================================================================
+    case 'login_2fa':
+        garantir_estrutura($con);
+        $row = buscarPacientePorId($con, (int)($body['id_user'] ?? 0));
+        if (!$row) {
+            responder(['ok' => false, 'erro' => 'Paciente não encontrado.'], 404);
+        }
+        $erro = conferirCodigo($con, $row, 'login', $body['codigo'] ?? '');
+        if ($erro !== null) {
+            responder(['ok' => false, 'erro' => $erro], 401);
+        }
+        responder(['ok' => true, 'usuario' => montarUsuarioJson($row)]);
+        break;
+
+    // =========================================================================
+    // 16. VERIFICAÇÃO EM DUAS ETAPAS - envia código para ativar ou desativar
+    // =========================================================================
+    case 'codigo_2fa':
+        garantir_estrutura($con);
+        $row = buscarPacientePorId($con, (int)($body['id_user'] ?? 0));
+        if (!$row) {
+            responder(['ok' => false, 'erro' => 'Paciente não encontrado.'], 404);
+        }
+        $ativar = !empty($body['ativar']);
+        $envio = gerarEEnviarCodigo(
+            $con, $row,
+            $ativar ? 'ativar_2fa' : 'desativar_2fa',
+            $ativar ? 'ativar a verificação em duas etapas' : 'desativar a verificação em duas etapas',
+            10
+        );
+        if (!$envio['ok'] && empty($envio['ja_enviado'])) {
+            responder(['ok' => false, 'erro' => $envio['erro']], $envio['status']);
+        }
+        responder(['ok' => true, 'email_mascarado' => mascararEmail($row['Email_User']), 'aviso' => $envio['ok'] ? '' : $envio['erro']]);
+        break;
+
+    // =========================================================================
+    // 17. VERIFICAÇÃO EM DUAS ETAPAS - confere o código e liga/desliga
+    // =========================================================================
+    case 'confirmar_2fa':
+        garantir_estrutura($con);
+        $row = buscarPacientePorId($con, (int)($body['id_user'] ?? 0));
+        if (!$row) {
+            responder(['ok' => false, 'erro' => 'Paciente não encontrado.'], 404);
+        }
+        $ativar = !empty($body['ativar']);
+        $erro = conferirCodigo($con, $row, $ativar ? 'ativar_2fa' : 'desativar_2fa', $body['codigo'] ?? '');
+        if ($erro !== null) {
+            responder(['ok' => false, 'erro' => $erro], 401);
+        }
+        $con->query("UPDATE Cadastro_Users SET Dois_Fatores = " . ($ativar ? 'TRUE' : 'FALSE') . " WHERE Id_User = ?", [(int)$row['Id_User']]);
+        responder(['ok' => true, 'dois_fatores' => $ativar]);
+        break;
+
+    // =========================================================================
+    // 18. ESQUECI MINHA SENHA (APP) - envia um código de 6 dígitos para o e-mail
+    // A resposta é a mesma exista ou não o e-mail, para não revelar quem tem conta.
+    // =========================================================================
+    case 'esqueci_senha':
+        garantir_estrutura($con);
+        $email = trim($body['email'] ?? '');
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            responder(['ok' => false, 'erro' => 'Informe um e-mail válido.'], 400);
+        }
+        if (!email_configurado()) {
+            responder(['ok' => false, 'erro' => 'O envio de e-mails não está configurado no servidor.'], 503);
+        }
+        $res = $con->query("SELECT * FROM Cadastro_Users WHERE LOWER(Email_User) = LOWER(?) LIMIT 1", [$email]);
+        $row = $res ? $res->fetch_assoc() : null;
+        if ($row) {
+            $envio = gerarEEnviarCodigo($con, $row, 'senha', 'redefinir sua senha', 15);
+            if (!$envio['ok'] && $envio['status'] === 502) {
+                responder(['ok' => false, 'erro' => $envio['erro']], 502);
+            }
+        }
+        responder(['ok' => true, 'mensagem' => 'Se o e-mail estiver cadastrado, enviamos um código de 6 dígitos.']);
+        break;
+
+    // =========================================================================
+    // 19. REDEFINIR SENHA (APP) - confere o código e grava a nova senha
+    // =========================================================================
+    case 'redefinir_senha':
+        garantir_estrutura($con);
+        $email = trim($body['email'] ?? '');
+        $novaSenha = (string)($body['senha'] ?? '');
+        // Mesmas regras de senha do cadastro e da recuperação pelo site (conexao.php)
+        $faltando = problemas_senha($novaSenha);
+        if ($faltando) {
+            responder(['ok' => false, 'erro' => 'A nova senha precisa ' . implode(', ', $faltando) . '.'], 400);
+        }
+        $res = $con->query("SELECT * FROM Cadastro_Users WHERE LOWER(Email_User) = LOWER(?) LIMIT 1", [$email]);
+        $row = $res ? $res->fetch_assoc() : null;
+        if (!$row) {
+            responder(['ok' => false, 'erro' => 'Código expirado. Peça um novo código.'], 401);
+        }
+        $erro = conferirCodigo($con, $row, 'senha', $body['codigo'] ?? '');
+        if ($erro !== null) {
+            responder(['ok' => false, 'erro' => $erro], 401);
+        }
+        $con->query("UPDATE Cadastro_Users SET Senha_User = ?, Token_Senha = NULL, Expiracao_Token = NULL WHERE Id_User = ?",
+            [senha_hash($novaSenha), (int)$row['Id_User']]);
+        responder(['ok' => true, 'mensagem' => 'Senha alterada com sucesso.']);
         break;
 
     default:

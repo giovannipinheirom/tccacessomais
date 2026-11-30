@@ -47,6 +47,7 @@ const COLUNAS_DO_BANCO = [
     'Id_User', 'Nome_User', 'Dta_Nasc_User', 'Genero_User', 'CPF_User', 'Est_Civil_User', 'Num_Tel_User',
     'CEP_User', 'Numero_User', 'Rua_User', 'Bairro_User', 'Cidade_User', 'Latitude_User', 'Longitude_User',
     'Email_User', 'Senha_User', 'Status_Pagamento', 'Token_Senha', 'Expiracao_Token',
+    'Dois_Fatores', 'Codigo_Verificacao', 'Finalidade_Codigo', 'Expiracao_Codigo', 'Tentativas_Codigo', 'Envio_Codigo',
     'Id_Profissional', 'Nome_Profissional', 'Email_Profissional', 'CPF_Profissional', 'Registro_Profissional',
     'UF_Registro_Profissional', 'CEP_Profissional', 'Numero_Profissional', 'Rua_Profissional',
     'Bairro_Profissional', 'Cidade_Profissional', 'Latitude_Profissional', 'Longitude_Profissional',
@@ -109,6 +110,13 @@ function garantir_estrutura(Banco $con): void
     $feito = true;
     $con->query("ALTER TABLE Cadastro_Profissionais ADD COLUMN IF NOT EXISTS Token_Senha VARCHAR(100) NULL");
     $con->query("ALTER TABLE Cadastro_Profissionais ADD COLUMN IF NOT EXISTS Expiracao_Token TIMESTAMP NULL");
+    // App: verificação em duas etapas e códigos de 6 dígitos enviados por e-mail (Resend) - ver api_app.php
+    $con->query("ALTER TABLE Cadastro_Users ADD COLUMN IF NOT EXISTS Dois_Fatores BOOLEAN DEFAULT FALSE");
+    $con->query("ALTER TABLE Cadastro_Users ADD COLUMN IF NOT EXISTS Codigo_Verificacao VARCHAR(255) NULL");
+    $con->query("ALTER TABLE Cadastro_Users ADD COLUMN IF NOT EXISTS Finalidade_Codigo VARCHAR(20) NULL");
+    $con->query("ALTER TABLE Cadastro_Users ADD COLUMN IF NOT EXISTS Expiracao_Codigo TIMESTAMP NULL");
+    $con->query("ALTER TABLE Cadastro_Users ADD COLUMN IF NOT EXISTS Tentativas_Codigo INT DEFAULT 0");
+    $con->query("ALTER TABLE Cadastro_Users ADD COLUMN IF NOT EXISTS Envio_Codigo TIMESTAMP NULL");
     $con->query("CREATE TABLE IF NOT EXISTS Mensagens_Contato (
         Id_Mensagem SERIAL PRIMARY KEY,
         Nome_Contato VARCHAR(255) NOT NULL,
