@@ -113,8 +113,11 @@ function trocar_plano(Banco $con, int $idUser, int $idPlano): array
 /**
  * Cria a preferência do Checkout Pro no Mercado Pago para uma fatura do paciente.
  * Retorna ['url' => link do checkout] ou ['erro' => mensagem].
+ *
+ * $opcoes (usado pelo app): 'back_urls' => [...] troca as páginas de retorno do site
+ * e 'notification_url' => URL do webhook que o Mercado Pago chama quando o pagamento muda de situação.
  */
-function checkout_mercado_pago(Banco $con, int $idFatura, int $idUser): array
+function checkout_mercado_pago(Banco $con, int $idFatura, int $idUser, array $opcoes = []): array
 {
     global $mp_access_token;
     if (empty($mp_access_token)) {
@@ -150,9 +153,18 @@ function checkout_mercado_pago(Banco $con, int $idFatura, int $idUser): array
             'pending' => $baseUrl . '/retorno_pagamento.php',
         ],
     ];
-    // O Mercado Pago só aceita auto_return com URLs públicas HTTPS (fora de localhost)
-    if (stripos($baseUrl, 'https://') === 0 && stripos($baseUrl, 'localhost') === false && stripos($baseUrl, '127.0.0.1') === false) {
+    if (!empty($opcoes['back_urls'])) {
+        $payload['back_urls'] = $opcoes['back_urls'];
+    }
+    if (!empty($opcoes['notification_url'])) {
+        $payload['notification_url'] = $opcoes['notification_url'];
+    }
+    // O Mercado Pago só aceita auto_return (e webhook) com URLs públicas HTTPS (fora de localhost)
+    $urlPublica = stripos($baseUrl, 'https://') === 0 && stripos($baseUrl, 'localhost') === false && stripos($baseUrl, '127.0.0.1') === false;
+    if ($urlPublica) {
         $payload['auto_return'] = 'approved';
+    } else {
+        unset($payload['notification_url']);
     }
 
     $ch = curl_init('https://api.mercadopago.com/checkout/preferences');
@@ -175,6 +187,71 @@ function checkout_mercado_pago(Banco $con, int $idFatura, int $idUser): array
     $mensagem = $dados['message'] ?? ($erroCurl ?: 'Erro desconhecido ao comunicar com o Mercado Pago.');
     error_log('[Acesso+] Mercado Pago (criar preferência) HTTP ' . $httpCode . ': ' . $mensagem);
     return ['erro' => 'Não foi possível iniciar o pagamento no Mercado Pago. Detalhes: ' . $mensagem];
+}
+
+/**
+ * Confere um pagamento direto na API oficial do Mercado Pago e, se aprovado, dá baixa na fatura.
+ * Usado pelo retorno do app e pelo webhook (nunca confia no status que vem na URL).
+ * Retorna ['status' => 'aprovado'|'pendente'|'falha'|'erro'|'valor', 'id_user' => int, 'id_fatura' => int].
+ */
+function confirmar_pagamento_mp(Banco $con, string $paymentId): array
+{
+    global $mp_access_token;
+    $resultado = ['status' => 'erro', 'id_user' => 0, 'id_fatura' => 0];
+    if ($paymentId === '' || !ctype_digit($paymentId) || empty($mp_access_token)) return $resultado;
+
+    $ch = curl_init('https://api.mercadopago.com/v1/payments/' . $paymentId);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => 20,
+        CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $mp_access_token, 'Content-Type: application/json'],
+    ]);
+    $resposta = curl_exec($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    if ($httpCode < 200 || $httpCode >= 300) {
+        error_log('[Acesso+] Mercado Pago (consultar pagamento ' . $paymentId . ') HTTP ' . $httpCode);
+        return $resultado;
+    }
+
+    $pagamento = json_decode((string)$resposta, true) ?: [];
+    $statusMP = $pagamento['status'] ?? '';
+    $idFatura = isset($pagamento['external_reference']) ? (int)$pagamento['external_reference'] : 0;
+
+    $r = $idFatura > 0 ? $con->query("SELECT Id_User, Valor, Status_Fatura FROM Faturas WHERE Id_Fatura = ?", [$idFatura]) : null;
+    $fatura = $r ? $r->fetch_assoc() : null;
+    if (!$fatura) return $resultado;
+
+    $idUser = (int)$fatura['Id_User'];
+    $resultado['id_user'] = $idUser;
+    $resultado['id_fatura'] = $idFatura;
+
+    if ($statusMP === 'approved') {
+        // Confere se o valor pago cobre o valor atual da fatura (ex.: boleto antigo gerado antes de uma troca de plano)
+        if ((float)($pagamento['transaction_amount'] ?? 0) + 0.009 < (float)$fatura['Valor']) {
+            error_log('[Acesso+] Pagamento ' . $paymentId . ' com valor menor que a fatura ' . $idFatura);
+            $resultado['status'] = 'valor';
+            return $resultado;
+        }
+        if (strtolower((string)$fatura['Status_Fatura']) !== 'pago') {
+            $con->query(
+                "UPDATE Faturas SET Status_Fatura = 'Pago', Id_Pagamento_MP = ?, Data_Pagamento = NOW()
+                 WHERE Id_Fatura = ? AND Id_User = ?",
+                [$paymentId, $idFatura, $idUser]
+            );
+        }
+        // Ativa o plano (libera os agendamentos) se não restar nenhuma fatura em aberto
+        if (!fatura_em_aberto($con, $idUser)) {
+            $con->query("UPDATE Cadastro_Users SET Status_Pagamento = 'Ativo' WHERE Id_User = ?", [$idUser]);
+        }
+        $resultado['status'] = 'aprovado';
+    } elseif ($statusMP === 'pending' || $statusMP === 'in_process' || $statusMP === 'authorized') {
+        $con->query("UPDATE Faturas SET Id_Pagamento_MP = ? WHERE Id_Fatura = ? AND Status_Fatura <> 'Pago'", [$paymentId, $idFatura]);
+        $resultado['status'] = 'pendente';
+    } else {
+        $resultado['status'] = 'falha';
+    }
+    return $resultado;
 }
 
 /** Mostra um alerta e volta para outra página (usado quando o checkout não pode ser aberto). */

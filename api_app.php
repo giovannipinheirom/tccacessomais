@@ -608,18 +608,133 @@ switch ($action) {
         break;
 
     // =========================================================================
-    // 14. CONFIRMAR PAGAMENTO DO PLANO (Cadastro_Users.Status_Pagamento = 'Ativo')
+    // 14. PAGAMENTO DO PLANO (Mercado Pago Checkout Pro - mesmas faturas do site)
+    // O plano só fica 'Ativo' depois que o Mercado Pago confirma o pagamento
+    // (rotas retorno_app e webhook_mp). O app nunca ativa o plano sozinho.
     // =========================================================================
     case 'pagar_plano':
-        $idUser = (int)($body['id_user'] ?? 0);
+        responder(['ok' => false, 'erro' => 'Atualize o aplicativo: o pagamento agora é feito pelo Mercado Pago.'], 410);
+        break;
+
+    // Lista as faturas do paciente (cria a mensalidade do mês se ainda não existir)
+    case 'faturas':
+        $idUser = (int)($_GET['id_user'] ?? $body['id_user'] ?? 0);
         if ($idUser <= 0) {
             responder(['ok' => false, 'erro' => 'ID do paciente obrigatório.'], 400);
         }
+        require_once __DIR__ . '/inc/pagamento.php';
+        garantir_estrutura($con);
+        fatura_do_mes($con, $idUser);
 
-        $stmt_sql = "UPDATE Cadastro_Users SET Status_Pagamento = 'Ativo' WHERE Id_User = ?";
-        $stmt_params = [$idUser];
-        $ok = $con->query($stmt_sql, $stmt_params) !== false;
-        responder(['ok' => (bool)$ok, 'status_pagamento' => 'Ativo']);
+        $res = $con->query(
+            "SELECT f.*, p.Nome_Plano FROM Faturas f
+             INNER JOIN Cadastro_Users u ON f.Id_User = u.Id_User
+             LEFT JOIN Planos p ON u.Id_Plano = p.Id_Plano
+             WHERE f.Id_User = ? ORDER BY f.Id_Fatura DESC",
+            [$idUser]
+        );
+        $faturas = [];
+        $hoje = date('Y-m-d');
+        while ($res && ($f = $res->fetch_assoc())) {
+            $pago = strtolower((string)$f['Status_Fatura']) === 'pago';
+            $vencimento = (string)($f['Data_Vencimento'] ?? '');
+            $situacao = $pago ? 'Pago' : (($vencimento !== '' && substr($vencimento, 0, 10) < $hoje) ? 'Vencido' : 'Pendente');
+            $faturas[] = [
+                'id' => (int)$f['Id_Fatura'],
+                'referencia' => !empty($f['Descricao']) ? $f['Descricao'] . ' (' . $f['Mes_Referencia'] . ')' : 'Mensalidade ' . $f['Mes_Referencia'],
+                'plano' => $f['Nome_Plano'] ?? '',
+                'valor' => (float)$f['Valor'],
+                'vencimento' => $vencimento !== '' ? date('d/m/Y', strtotime($vencimento)) : '',
+                'data_pagamento' => !empty($f['Data_Pagamento']) ? date('d/m/Y', strtotime($f['Data_Pagamento'])) : '',
+                'situacao' => $situacao,
+                'aguardando_confirmacao' => !$pago && !empty($f['Id_Pagamento_MP']),
+            ];
+        }
+        $perfil = buscarPacientePorId($con, $idUser);
+        responder(['ok' => true, 'faturas' => $faturas,
+            'status_pagamento' => $perfil['Status_Pagamento'] ?? 'Pendente']);
+        break;
+
+    // Cria o checkout do Mercado Pago para uma fatura e devolve o link para o app abrir
+    case 'checkout':
+        $idUser = (int)($body['id_user'] ?? 0);
+        $idFatura = (int)($body['id_fatura'] ?? 0);
+        if ($idUser <= 0) {
+            responder(['ok' => false, 'erro' => 'ID do paciente obrigatório.'], 400);
+        }
+        require_once __DIR__ . '/inc/pagamento.php';
+        garantir_estrutura($con);
+        if ($idFatura <= 0) {
+            $aberta = fatura_em_aberto($con, $idUser) ?: fatura_do_mes($con, $idUser);
+            $idFatura = $aberta ? (int)$aberta['Id_Fatura'] : 0;
+        }
+        if ($idFatura <= 0) {
+            responder(['ok' => false, 'erro' => 'Nenhuma fatura em aberto para pagar.'], 404);
+        }
+
+        $api = url_base_site() . '/api_app.php';
+        $checkout = checkout_mercado_pago($con, $idFatura, $idUser, [
+            'back_urls' => [
+                'success' => $api . '?action=retorno_app',
+                'failure' => $api . '?action=retorno_app',
+                'pending' => $api . '?action=retorno_app',
+            ],
+            'notification_url' => $api . '?action=webhook_mp',
+        ]);
+        if (isset($checkout['url'])) {
+            responder(['ok' => true, 'url' => $checkout['url'], 'id_fatura' => $idFatura]);
+        }
+        responder(['ok' => false, 'erro' => $checkout['erro'] ?? 'Não foi possível iniciar o pagamento.'], 502);
+        break;
+
+    // Página para onde o Mercado Pago manda o paciente depois de pagar pelo app.
+    // Confere o pagamento na API oficial e devolve o paciente para o aplicativo.
+    case 'retorno_app':
+        require_once __DIR__ . '/inc/pagamento.php';
+        garantir_estrutura($con);
+        $paymentId = (string)($_GET['payment_id'] ?? $_GET['collection_id'] ?? '');
+        $statusUrl = strtolower((string)($_GET['status'] ?? $_GET['collection_status'] ?? ''));
+        if ($paymentId !== '' && $paymentId !== 'null') {
+            $status = confirmar_pagamento_mp($con, $paymentId)['status'];
+        } else {
+            // Sem payment_id: o paciente desistiu ou o pagamento foi recusado antes de existir
+            $status = ($statusUrl === 'pending' || $statusUrl === 'in_process') ? 'pendente' : 'falha';
+        }
+        if ($status === 'erro') $status = 'pendente'; // o webhook confirma depois
+
+        $deepLink = 'acessomais://pagamento?status=' . urlencode($status);
+        $mensagens = [
+            'aprovado' => 'Pagamento aprovado! Seu plano está ativo.',
+            'pendente' => 'Pagamento em processamento. O app atualiza assim que for confirmado.',
+            'valor' => 'O valor pago é menor que o valor da fatura. Gere um novo pagamento no app.',
+            'falha' => 'O pagamento não foi concluído.',
+        ];
+        $msg = $mensagens[$status] ?? $mensagens['falha'];
+
+        header('Content-Type: text/html; charset=utf-8');
+        echo '<!doctype html><html lang="pt-br"><head><meta charset="utf-8">'
+            . '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            . '<title>Acesso+ | Pagamento</title>'
+            . '<style>body{font-family:sans-serif;background:#F4F7FB;color:#123B70;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px;text-align:center}'
+            . 'a{display:inline-block;margin-top:18px;background:#2668D7;color:#fff;padding:14px 24px;border-radius:12px;text-decoration:none;font-weight:bold}</style>'
+            . '</head><body><div><h2>' . htmlspecialchars($msg) . '</h2>'
+            . '<a href="' . htmlspecialchars($deepLink) . '">Voltar para o app</a></div>'
+            . '<script>window.location.href = ' . json_encode($deepLink) . ';</script>'
+            . '</body></html>';
+        exit;
+
+    // Webhook do Mercado Pago: avisa quando um pagamento é criado/aprovado (ex.: PIX pago depois)
+    case 'webhook_mp':
+        require_once __DIR__ . '/inc/pagamento.php';
+        garantir_estrutura($con);
+        $tipo = (string)($body['type'] ?? $_GET['type'] ?? $_GET['topic'] ?? '');
+        $paymentId = (string)($body['data']['id'] ?? $_GET['data_id'] ?? $_GET['id'] ?? '');
+        if ($tipo === 'payment' && $paymentId !== '') {
+            $r = confirmar_pagamento_mp($con, $paymentId);
+            error_log('[Acesso+] Webhook MP pagamento ' . $paymentId . ': ' . $r['status']);
+        }
+        // Sempre 200, senão o Mercado Pago fica reenviando a notificação
+        responder(['ok' => true]);
         break;
 
     // =========================================================================
