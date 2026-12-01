@@ -10,9 +10,19 @@
 
     $IdUsuario = (int)($_SESSION['id'] ?? 0);
 
-    // Localização do paciente (vinda do CEP informado no cadastro)
+    // Ponto de referência do mapa.
+    // Para a apresentação do TCC, usamos a ETEC LAURO GOMES (Rudge Ramos, São Bernardo do Campo)
+    // como ponto de partida, em vez do CEP do cadastro de cada paciente.
+    // Para voltar a usar o endereço do paciente depois, troque o bloco abaixo pela consulta comentada.
+    $latPaciente = -23.6508;   // Etec Lauro Gomes — Rua Áurea, 171, Rudge Ramos, SBC
+    $lngPaciente = -46.5614;
+    $temLocalizacao = true;
+    $cidadePaciente = 'São Bernardo do Campo';
+    $nomeReferencia = 'Etec Lauro Gomes';
+
+    /* --- Para usar o endereço do próprio paciente (produção), use isto no lugar: ---
     $resUser = $con->query(
-        "SELECT Latitude_User, Longitude_User, CEP_User, Cidade_User, Bairro_User FROM Cadastro_Users WHERE Id_User = ?",
+        "SELECT Latitude_User, Longitude_User, Cidade_User FROM Cadastro_Users WHERE Id_User = ?",
         [$IdUsuario]
     );
     $dadosUser = ($resUser && $resUser->num_rows > 0) ? $resUser->fetch_assoc() : [];
@@ -20,6 +30,8 @@
     $lngPaciente = is_numeric($dadosUser['Longitude_User'] ?? null) ? (float)$dadosUser['Longitude_User'] : null;
     $temLocalizacao = $latPaciente !== null && $lngPaciente !== null;
     $cidadePaciente = $dadosUser['Cidade_User'] ?? '';
+    $nomeReferencia = 'Você está aqui';
+    --- fim da versão de produção --- */
 
     // Profissionais credenciados com localização
     $queryMedicos = "SELECT Nome_Profissional, Especialidade_Profissional, Rua_Profissional, Numero_Profissional,
@@ -50,7 +62,7 @@
         <div class="header-content">
             <span class="eyebrow">Rede credenciada</span>
             <h1>Locais e profissionais perto de você</h1>
-            <p>Mostramos a rede credenciada a partir do endereço do seu cadastro. Todos os locais têm estrutura adaptada e atendimento acessível.</p>
+            <p>Mostramos a rede credenciada a partir da Etec Lauro Gomes (São Bernardo do Campo). Todos os locais têm estrutura adaptada e atendimento acessível.</p>
         </div>
     </header>
 
@@ -106,11 +118,11 @@
 
                 const pontos = [];
 
-                // Marcador do paciente ("Você está aqui")
+                // Marcador do ponto de referência (Etec Lauro Gomes, na apresentação)
                 if (PACIENTE) {
                     L.circleMarker([PACIENTE.lat, PACIENTE.lng], {
                         radius: 10, color: '#0f259e', weight: 3, fillColor: '#2668D7', fillOpacity: 0.9
-                    }).addTo(mapa).bindPopup('<strong>Você está aqui</strong><br>Endereço do seu cadastro');
+                    }).addTo(mapa).bindPopup('<strong><?php echo htmlspecialchars($nomeReferencia); ?></strong><br>Rua Áurea, 171 — Rudge Ramos, SBC');
                     pontos.push([PACIENTE.lat, PACIENTE.lng]);
                 }
 
