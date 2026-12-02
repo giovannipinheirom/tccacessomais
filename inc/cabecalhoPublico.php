@@ -22,8 +22,8 @@ $paginaAtiva = $paginaAtiva ?? '';
         <div class="menu-principal" id="menu-principal">
             <div class="links-nav">
                 <a href="index.html">Início</a>
-                <a href="planos.html">Planos</a>
                 <a href="index.html#beneficios">Benefícios</a>
+                <a href="planos.html">Planos</a>
                 <a href="sobre.php"<?php echo $paginaAtiva === 'sobre' ? ' class="link-ativo" aria-current="page"' : ''; ?>>Sobre</a>
                 <a href="contato.php"<?php echo $paginaAtiva === 'contato' ? ' class="link-ativo" aria-current="page"' : ''; ?>>Contato</a>
             </div>
